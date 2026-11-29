@@ -1,5 +1,5 @@
-import type { ToolResult } from "@cybergarage/orbit";
 import { spawn } from "node:child_process";
+import type { ToolResult } from "@cybergarage/orbit";
 import { encodeWorkspaceRequest } from "./workspace-request";
 
 const ownerLabel = "org.cybergarage.orbit-app.workspace-parent";
@@ -178,7 +178,11 @@ export async function executeWorkspaceMutation(
 	if (operation.name !== "write" && operation.name !== "edit")
 		throw new Error("Only prepared writes and edits may use this route");
 	const frame = encodeWorkspaceRequest(sourceRoot, operation);
-	const args = ports.args(childName(parent), workspace);
+	// Docker must not remove a captured editor before its exit and identity
+	// can be checked. The owned child still has explicit cleanup in finally.
+	const args = ports
+		.args(childName(parent), workspace)
+		.filter((arg) => !capture || arg !== "--rm");
 	args[0] = "create";
 	args.splice(args.length - 1, 0, "--label", `${ownerLabel}=${parent}`);
 	try {

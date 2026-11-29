@@ -275,3 +275,13 @@ pre-restart state (including when absent), and the retained Core records
 do not change. It also verifies there is no new model request or writer
 execution. This is a process-interruption test, not a power-loss or
 automatic-recovery test.
+
+The same fixture also stops after approval but before the writer container
+is created, and after a real writer has exited successfully but before the
+App verifies its metadata and persists a receipt. A third case stops before
+container creation and writes the expected bytes independently while the
+synthetic App is down. All three keep the operation unresolved with no App
+edit receipt. Restart shows the retained-run warning, not an edit verdict.
+No observer, writer, or model is started on recovery, even when the expected
+bytes are already present. The workspace and retained Core records are
+unchanged by restart.

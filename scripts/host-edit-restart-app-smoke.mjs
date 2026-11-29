@@ -27,6 +27,13 @@ const ownerLabel = "org.cybergarage.orbit-app.workspace-parent";
 const observerLabel =
 	"org.cybergarage.orbit-app.role=workspace-edit-observation";
 const cases = [
+	{ id: "before-writer", phase: "before-writer", current: "original\n" },
+	{ id: "before-receipt", phase: "before-receipt", current: "edited\n" },
+	{
+		id: "independent-expected",
+		phase: "before-writer",
+		current: "edited\n",
+	},
 	{
 		id: "expected",
 		current: "edited\n",
@@ -98,6 +105,59 @@ async function stopAtSavedEdit(app, base, owner, childName, marker) {
 	);
 }
 
+// Interrupt only the synthetic App at real Docker boundaries. In particular,
+// the post-edit barrier is after the attached writer replied, before the
+// metadata inspection that precedes saving the receipt.
+async function stopBeforeReceipt(app, owner, childName, marker, phase) {
+	await app.evaluate(
+		(_, { owner, childName, marker, phase }) => {
+			const fs = process.getBuiltinModule("node:fs");
+			const children = process.getBuiltinModule("node:child_process");
+			const { spawn } = children;
+			let created = false;
+			let id;
+			children.spawn = function (file, args, ...options) {
+				const stop = (value) => {
+					fs.writeFileSync(marker, value, { flag: "wx", mode: 0o600 });
+					process.kill(process.pid, "SIGSTOP");
+					throw Error("The synthetic crash fixture must not resume");
+				};
+				if (file === "/usr/local/bin/docker") {
+					const ownerLabel = `org.cybergarage.orbit-app.workspace-parent=${owner}`;
+					if (
+						args?.[0] === "create" &&
+						args[args.indexOf("--name") + 1] === childName &&
+						args.includes(ownerLabel)
+					) {
+						if (phase === "before-writer") stop("before-writer");
+						created = true;
+					}
+					if (
+						created &&
+						args?.[0] === "start" &&
+						args[1] === "--attach" &&
+						args[2] === "--interactive" &&
+						/^[a-f0-9]{64}$/.test(args[3])
+					) {
+						id = args[3];
+					}
+					if (
+						id &&
+						args?.[0] === "inspect" &&
+						args[1] === "--format" &&
+						args[2].includes("{{.State.ExitCode}}") &&
+						args[3] === id
+					) {
+						stop(id);
+					}
+				}
+				return spawn.call(this, file, args, ...options);
+			};
+		},
+		{ owner, childName, marker, phase },
+	);
+}
+
 function startedChildren(env, owner, observeOnly = false) {
 	const events = docker(
 		[
@@ -130,7 +190,7 @@ async function runCase(
 	writerImage,
 	scenario,
 ) {
-	const { mismatch, current, observation, copy } = scenario;
+	const { mismatch, current, observation, copy, phase } = scenario;
 	await fs.mkdir(base, { mode: 0o700 });
 	const launch = () =>
 		electron.launch({
@@ -193,7 +253,8 @@ async function runCase(
 		checkGone(env, owner);
 		assert.equal(await fs.readFile(target, "utf8"), "original\n");
 		const marker = path.join(base, "edit-crash-barrier");
-		await stopAtSavedEdit(app, base, owner, childName, marker);
+		if (phase) await stopBeforeReceipt(app, owner, childName, marker, phase);
+		else await stopAtSavedEdit(app, base, owner, childName, marker);
 		armed = true;
 		await page.getByRole("button", { name: "Approve", exact: true }).click();
 		await expect
@@ -208,41 +269,57 @@ async function runCase(
 
 		const registry = await readRegistry(base);
 		const { active } = registry;
-		assert.equal(active.hostEditReceipts.length, 1);
-		const [receipt] = active.hostEditReceipts;
-		const child = await fs.readFile(marker, "utf8");
-		assert.match(child, /^[a-f0-9]{64}$/);
-		assert.equal(receipt.containerId, child);
-		assert.equal(receipt.executorOwner, owner);
-		assert.equal(receipt.image, writerImage);
-		assert.equal(receipt.target, target);
-		assert.equal(
-			docker(
-				[
-					"inspect",
-					"--format",
-					`{{.Id}} {{.Image}} {{.State.Status}} {{.State.ExitCode}} {{index .Config.Labels "${ownerLabel}"}}`,
-					childName,
-				],
-				env,
-			),
-			`${child} ${writerImage} exited 0 ${owner}`,
-		);
-		assert.equal(await fs.readFile(target, "utf8"), "edited\n");
+		const [receipt] = active.hostEditReceipts ?? [];
+		const [approval] = active.hostApprovalAttempts;
+		assert.equal(active.hostApprovalAttempts.length, 1);
+		assert.equal(active.hostEditReceipts?.length, phase ? undefined : 1);
+		const barrier = await fs.readFile(marker, "utf8");
+		const child = phase === "before-writer" ? undefined : barrier;
+		if (receipt) {
+			assert.equal(receipt.containerId, child);
+			assert.equal(receipt.executorOwner, owner);
+			assert.equal(receipt.image, writerImage);
+			assert.equal(receipt.target, target);
+			assert.equal(receipt.approval.operationId, approval.operationId);
+		}
+		if (child) {
+			assert.match(child, /^[a-f0-9]{64}$/);
+			assert.equal(
+				docker(
+					[
+						"inspect",
+						"--format",
+						`{{.Id}} {{.Image}} {{.State.Status}} {{.State.ExitCode}} {{index .Config.Labels "${ownerLabel}"}}`,
+						childName,
+					],
+					env,
+				),
+				`${child} ${writerImage} exited 0 ${owner}`,
+			);
+		} else {
+			assert.equal(barrier, "before-writer");
+			checkGone(env, owner);
+		}
+		const atCrash = child ? "edited\n" : "original\n";
+		assert.equal(await fs.readFile(target, "utf8"), atCrash);
 		const { journal, writer } = runEvidencePaths(workspace, active);
 		const [journalBefore, writerBefore, writerStat] = await Promise.all([
 			fs.readFile(journal),
 			fs.readFile(writer),
 			fs.stat(writer),
 		]);
-		const events = operationEvents(journalBefore, receipt.approval.operationId);
+		const events = operationEvents(journalBefore, approval.operationId);
 		assert.ok(events.some(({ kind }) => kind === "operation-intent"));
 		assert.ok(!events.some(({ kind }) => kind === "operation-result"));
-		await expect.poll(() => startedChildren(env, owner)).toEqual([child]);
+		const originalChildren = child ? [child] : [];
+		await expect
+			.poll(() => startedChildren(env, owner))
+			.toEqual(originalChildren);
 		provider.verify();
 		assert.equal(provider.requests.length, offset + 1);
 
 		if (mismatch) {
+			assert.ok(receipt);
 			receipt.image = `sha256:${"0".repeat(64)}`;
 			assert.notEqual(receipt.image, writerImage);
 			await fs.writeFile(registryPath(base), JSON.stringify(registry));
@@ -250,7 +327,7 @@ async function runCase(
 		// These are independent changes to the disposable fixture while the App
 		// is stopped; a saved receipt alone must never select the current result.
 		if (current === null) await fs.unlink(target);
-		else if (current !== "edited\n") await fs.writeFile(target, current);
+		else if (current !== atCrash) await fs.writeFile(target, current);
 
 		app = await launch();
 		const reopened = await app.firstWindow();
@@ -261,12 +338,15 @@ async function runCase(
 			.toEqual({
 				journal: "open",
 				unresolvedOperations: 1,
-				editReceipt: status,
+				...(phase ? {} : { editReceipt: status }),
 				...(observation ? { editContent: observation } : {}),
 			});
 		const state = await snapshot(reopened);
 		assert.equal(state.recoveryBlockReason, "host-writer-retained");
 		assert.equal(state.active.sessionId, chat.id);
+		await expect(reopened.locator(".recovery-notice")).toContainText(
+			"new runs are blocked",
+		);
 		assert.equal(state.active.hostEditReceipts, undefined);
 		await assert.rejects(
 			submit(reopened),
@@ -288,24 +368,32 @@ async function runCase(
 			return panel.locator(".restart-evidence-log");
 		};
 		const log = await debug(chat);
-		await expect(log).toContainText(
-			mismatch
-				? "The saved file edit report could not be matched to this run."
-				: "A saved file edit report matches this run’s App records. Core has not independently verified the edit.",
-		);
-		await expect(log).toContainText(copy);
-		await expect(log).not.toContainText(receipt.target);
-		await expect(log).not.toContainText(receipt.preimageSha256);
-		await expect(log).not.toContainText(receipt.resultSha256);
-		await expect(log).toContainText("New runs remain blocked.");
+		if (phase) {
+			// Without a receipt the UI shows no edit verdict at all. The
+			// retained-run warning and admission rejection still apply.
+			await expect(log).toHaveCount(0);
+		} else {
+			assert.ok(receipt);
+			await expect(log).toContainText(
+				mismatch
+					? "The saved file edit report could not be matched to this run."
+					: "A saved file edit report matches this run’s App records. Core has not independently verified the edit.",
+			);
+			await expect(log).toContainText(copy);
+			await expect(log).not.toContainText(receipt.target);
+			await expect(log).not.toContainText(receipt.preimageSha256);
+			await expect(log).not.toContainText(receipt.resultSha256);
+			await expect(log).toContainText("New runs remain blocked.");
+		}
 		await reopened
 			.getByRole("button", { name: "Close Debug", exact: true })
 			.click();
 		await expect(await debug(other)).toHaveCount(0);
 
-		assert.deepEqual((await readRegistry(base)).active.hostEditReceipts, [
-			receipt,
-		]);
+		assert.deepEqual(
+			(await readRegistry(base)).active.hostEditReceipts,
+			phase ? undefined : [receipt],
+		);
 		assert.deepEqual(await fs.readFile(journal), journalBefore);
 		assert.deepEqual(await fs.readFile(writer), writerBefore);
 		assert.equal((await fs.stat(writer)).ino, writerStat.ino);
@@ -316,10 +404,13 @@ async function runCase(
 		provider.verify();
 		await expect
 			.poll(() => startedChildren(env, owner).length)
-			.toBe(mismatch ? 1 : 2);
+			.toBe(originalChildren.length + (phase || mismatch ? 0 : 1));
 		const observations = startedChildren(env, owner, true);
-		assert.equal(observations.length, mismatch ? 0 : 1);
-		assert.deepEqual(startedChildren(env, owner), [child, ...observations]);
+		assert.equal(observations.length, phase || mismatch ? 0 : 1);
+		assert.deepEqual(startedChildren(env, owner), [
+			...originalChildren,
+			...observations,
+		]);
 		assert.equal(
 			docker(
 				[
@@ -410,7 +501,7 @@ export async function verifyPackagedEditRestart(executablePath, scratch, root) {
 			);
 		}
 		console.log(
-			"Packaged Orbit App: actual interrupted edits, all content observations, mismatched receipt and no replay verified.",
+			"Packaged Orbit App: actual interrupted edits, content observations, missing and mismatched receipts, and no replay verified.",
 		);
 	} finally {
 		try {

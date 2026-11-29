@@ -238,3 +238,10 @@ from changing the file between inspection and reconciliation.
 | New chat, scheduled run, or another Project pointing at the same workspace | No bypass of the active-slot gate; no overwrite of the recovery identity, fallback, or automatic dispatch. |
 | Inspection repeated or App crashes mid-inspection | Same evidence remains inspectable; no writes, no extra model submission, and no operation restarted. |
 | Partial assistant/tool output | Preserve history but do not import uncommitted output into another chat or learn from it as settled Project memory. |
+
+For one unresolved edit, Debug can now say whether the saved App writer report
+matches the retained operation ID, the private App approval attempt, and the
+saved session/workspace/executor scope. This is not independent Core validation
+of that approval or result, and does not re-read the current file. Reports that
+cannot be matched are labeled unverified. The renderer receives only a status,
+not targets, digests, or receipt contents. Recovery stays blocked.

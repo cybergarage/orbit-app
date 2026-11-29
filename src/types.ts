@@ -111,6 +111,7 @@ export type HostRestartDiagnostic =
 			journal: "open" | "terminal-recorded";
 			unresolvedOperations: number;
 			readinessReceipt?: "approval-matched" | "result-recorded" | "unverified";
+			editReceipt?: "app-record-matched" | "unverified";
 	  };
 export interface Snapshot {
 	defaultModel?: { model: string; provider: string };

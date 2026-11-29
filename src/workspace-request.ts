@@ -51,7 +51,7 @@ interface Operation {
 	resultSha256?: string;
 }
 
-function mapPath(workspace: string, target: string) {
+export function mapPath(workspace: string, target: string) {
 	if (
 		!path.isAbsolute(target) ||
 		path.resolve(target) !== target ||

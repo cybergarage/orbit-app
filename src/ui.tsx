@@ -69,12 +69,29 @@ function RecoveryNotice({ state }: Readonly<{ state: Snapshot }>) {
 }
 function RestartEvidenceLog({ state }: Readonly<{ state: Snapshot }>) {
 	const receipt = readinessReceiptStatus(state);
-	if (!receipt) return null;
+	const diagnostic = confirmedHostRecovery(state)
+		? state.hostRestartDiagnostic
+		: undefined;
+	const edit =
+		diagnostic && "editReceipt" in diagnostic
+			? diagnostic.editReceipt
+			: undefined;
+	if (!receipt && !edit) return null;
 	return (
-		<p className="restart-evidence-log">
-			{readinessEvidenceCopy[receipt]} New runs remain blocked. Workspace
-			changes have not been verified.
-		</p>
+		<div className="restart-evidence-log">
+			{receipt && <p>{readinessEvidenceCopy[receipt]}</p>}
+			{edit && (
+				<p>
+					{edit === "app-record-matched"
+						? "A saved file edit report matches this run’s App records. Core has not independently verified the edit."
+						: "The saved file edit report could not be matched to this run."}
+				</p>
+			)}
+			<p>
+				New runs remain blocked. Current workspace contents have not been
+				verified.
+			</p>
+		</div>
 	);
 }
 

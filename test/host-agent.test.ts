@@ -957,6 +957,7 @@ function mutationRun(
 	decide: (run: HostAgentRun, id: string, i: number) => Promise<void>,
 	recordApprovalAttempt?: (attempt: HostApprovalAttempt) => Promise<void>,
 	recordEditReceipt?: (receipt: HostEditReceipt) => Promise<void>,
+	recordRecoveryIdentity?: (identity: HostRecoveryIdentity) => Promise<void>,
 ) {
 	let modelCalls = 0;
 	let approvals = 0;
@@ -976,6 +977,7 @@ function mutationRun(
 			prompt: "Synthetic Host Agent file-change test.",
 			recordApprovalAttempt,
 			recordEditReceipt,
+			recordRecoveryIdentity,
 		},
 		(event) => {
 			if (event.type === "approval") {
@@ -1317,6 +1319,7 @@ test("Host edit receipt binds the captured child to the approved Core operation"
 	await fs.writeFile(target, "before");
 	const attempts: HostApprovalAttempt[] = [];
 	const receipts: HostEditReceipt[] = [];
+	let recovery: HostRecoveryIdentity | undefined;
 	const { run, replies } = mutationRun(
 		f,
 		{
@@ -1341,6 +1344,69 @@ test("Host edit receipt binds the captured child to the approved Core operation"
 		},
 		async (receipt) => {
 			receipts.push(receipt);
+			assert.ok(recovery);
+			const active = {
+				projectId: randomUUID(),
+				sessionId: f.sessionId,
+				runtime: "host-v1" as const,
+				readerOwner: receipt.executorOwner,
+				workspaceMutations: true,
+				hostRecovery: recovery,
+				hostApprovalAttempts: attempts,
+				hostEditReceipts: [receipt],
+			};
+			// Re-open evidence through a freshly deserialized registry payload.
+			const expected = { journal: "open", unresolvedOperations: 1 };
+			const inspect = (change: Partial<typeof active> = {}) =>
+				inspectHostRestart(
+					JSON.parse(JSON.stringify({ ...active, ...change })),
+					f,
+				);
+			assert.deepEqual(await inspect(), {
+				...expected,
+				editReceipt: "app-record-matched",
+			});
+			const patches = [
+				{ target: path.join(f.workspace, "..", "outside.txt") },
+				{ workspace: path.dirname(f.workspace) },
+				{ containerId: "bad" },
+				{ image: `sha256:${"a".repeat(64)}` },
+				{ executorOwner: `orbit-app-${randomUUID()}` },
+				{ sessionId: randomUUID() },
+				{ orbitRunId: randomUUID() },
+				{ storagePairId: randomUUID() },
+				{ resultSha256: receipt.preimageSha256 },
+				{ approval: { ...receipt.approval, digest: "b".repeat(64) } },
+				{ approval: { ...receipt.approval, operationId: randomUUID() } },
+			];
+			for (const patch of patches)
+				assert.deepEqual(
+					await inspect({ hostEditReceipts: [{ ...receipt, ...patch }] }),
+					{
+						...expected,
+						editReceipt: "unverified",
+					},
+				);
+			assert.deepEqual(
+				await inspect({ hostEditReceipts: [receipt, receipt] }),
+				{
+					...expected,
+					editReceipt: "unverified",
+				},
+			);
+			assert.deepEqual(await inspect({ hostApprovalAttempts: [] }), {
+				...expected,
+				editReceipt: "unverified",
+			});
+			assert.deepEqual(await inspect(), {
+				...expected,
+				editReceipt: "app-record-matched",
+			});
+			// The synthetic writer never changed this file. The report is not a readback.
+			assert.equal(await fs.readFile(target, "utf8"), "before");
+		},
+		async (identity) => {
+			recovery = identity;
 		},
 	);
 	await run.start();

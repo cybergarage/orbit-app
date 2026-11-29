@@ -1,3 +1,4 @@
+import path from "node:path";
 import { hostOriginator, hostRepository } from "./host-core";
 import type {
 	HostRecoveryIdentity,
@@ -54,6 +55,86 @@ function scopedReadinessReceipt(
 	};
 }
 
+/**
+ * Match the private App receipt to the retained intent. Core does not yet
+ * expose edit approval/result verification; do not claim independent proof.
+ */
+function savedEditReceiptStatus(
+	active: NonNullable<Snapshot["active"]>,
+	saved: HostRecoveryIdentity,
+	workspace: string,
+	unresolved: readonly string[],
+): "app-record-matched" | "unverified" {
+	const receipts = active.hostEditReceipts;
+	if (
+		active.workspaceMutations !== true ||
+		!saved.writerImage ||
+		unresolved.length !== 1 ||
+		!Array.isArray(receipts) ||
+		!Array.isArray(active.hostApprovalAttempts)
+	)
+		return "unverified";
+
+	const [operationId] = unresolved;
+	const candidates = receipts.filter(
+		(entry) => entry?.approval?.operationId === operationId,
+	);
+	const [receipt] = candidates;
+	if (
+		candidates.length !== 1 ||
+		receipt.version !== 1 ||
+		receipt.outcome !== "edit-verified-by-writer" ||
+		receipt.sessionId !== active.sessionId ||
+		receipt.orbitRunId !== saved.orbitRunId ||
+		receipt.storagePairId !== saved.storagePairId ||
+		receipt.executorOwner !== saved.executorOwner ||
+		receipt.image !== saved.writerImage ||
+		receipt.workspace !== workspace ||
+		typeof receipt.containerId !== "string" ||
+		!hexId.test(receipt.containerId) ||
+		typeof receipt.target !== "string" ||
+		typeof receipt.preimageSha256 !== "string" ||
+		!hexId.test(receipt.preimageSha256) ||
+		typeof receipt.resultSha256 !== "string" ||
+		!hexId.test(receipt.resultSha256) ||
+		receipt.preimageSha256 === receipt.resultSha256
+	)
+		return "unverified";
+
+	const relative = path.relative(workspace, receipt.target);
+	if (
+		!path.isAbsolute(receipt.target) ||
+		path.join(workspace, relative) !== receipt.target ||
+		relative.startsWith(`..${path.sep}`) ||
+		relative === ".." ||
+		!relative ||
+		path.isAbsolute(relative) ||
+		/[\\\0]/.test(relative)
+	)
+		return "unverified";
+
+	const { approvalId, digest } = receipt.approval;
+	if (
+		typeof approvalId !== "string" ||
+		!approvalId ||
+		typeof digest !== "string" ||
+		!hexId.test(digest)
+	)
+		return "unverified";
+	const attempts = active.hostApprovalAttempts.filter(
+		(attempt) =>
+			attempt?.operationId === operationId ||
+			attempt?.approvalId === approvalId,
+	);
+	const [attempt] = attempts;
+	return attempts.length === 1 &&
+		attempt.operationId === operationId &&
+		attempt.approvalId === approvalId &&
+		attempt.digest === digest
+		? "app-record-matched"
+		: "unverified";
+}
+
 /** Observation only. Does not acquire a writer, verify effects or grant recovery. */
 export async function inspectHostRestart(
 	active: NonNullable<Snapshot["active"]>,
@@ -106,6 +187,16 @@ export async function inspectHostRestart(
 		return {
 			...(active.hostReadinessReceipt !== undefined
 				? { readinessReceipt: receiptStatus }
+				: {}),
+			...(active.hostEditReceipts !== undefined
+				? {
+						editReceipt: savedEditReceiptStatus(
+							active,
+							saved,
+							location.workspace,
+							report.unresolvedOperationIds,
+						),
+					}
 				: {}),
 			journal: report.journal,
 			unresolvedOperations: report.unresolvedOperationIds.length,

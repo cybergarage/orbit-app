@@ -24,6 +24,40 @@ import {
 
 const model = { provider: "openai", model: "gpt-4o" };
 const ownerLabel = "org.cybergarage.orbit-app.workspace-parent";
+const observerLabel =
+	"org.cybergarage.orbit-app.role=workspace-edit-observation";
+const cases = [
+	{
+		id: "expected",
+		current: "edited\n",
+		observation: "expected-bytes-observed",
+		copy: "The file currently matches the expected after-edit contents.",
+	},
+	{
+		id: "restored",
+		current: "original\n",
+		observation: "original-bytes-observed",
+		copy: "The file currently matches the before-edit contents.",
+	},
+	{
+		id: "different",
+		current: "an independent change\n",
+		observation: "different-bytes-observed",
+		copy: "The file currently differs from both the before-edit and expected after-edit contents.",
+	},
+	{
+		id: "missing",
+		current: null,
+		observation: "unverified",
+		copy: "The current file contents could not be checked.",
+	},
+	{
+		id: "mismatched-receipt",
+		current: "edited\n",
+		mismatch: true,
+		copy: "New runs remain blocked. Current workspace contents have not been verified.",
+	},
+];
 
 function call(page, name, input) {
 	return page.evaluate(
@@ -71,19 +105,14 @@ function startedChildren(env, owner, observeOnly = false) {
 			"--since",
 			"10m",
 			"--until",
-			"0s",
+			new Date().toISOString(),
 			"--filter",
 			"type=container",
 			"--filter",
 			"event=start",
 			"--filter",
 			`label=${ownerLabel}=${owner}`,
-			...(observeOnly
-				? [
-						"--filter",
-						"label=org.cybergarage.orbit-app.role=workspace-edit-observation",
-					]
-				: []),
+			...(observeOnly ? ["--filter", `label=${observerLabel}`] : []),
 			"--format",
 			"{{.Actor.ID}}",
 		],
@@ -99,8 +128,9 @@ async function runCase(
 	env,
 	provider,
 	writerImage,
-	mismatch,
+	scenario,
 ) {
+	const { mismatch, current, observation, copy } = scenario;
 	await fs.mkdir(base, { mode: 0o700 });
 	const launch = () =>
 		electron.launch({
@@ -217,6 +247,11 @@ async function runCase(
 			assert.notEqual(receipt.image, writerImage);
 			await fs.writeFile(registryPath(base), JSON.stringify(registry));
 		}
+		// These are independent changes to the disposable fixture while the App
+		// is stopped; a saved receipt alone must never select the current result.
+		if (current === null) await fs.unlink(target);
+		else if (current !== "edited\n") await fs.writeFile(target, current);
+
 		app = await launch();
 		const reopened = await app.firstWindow();
 		await confirmTestDisplay(app, "after edit restart");
@@ -227,7 +262,7 @@ async function runCase(
 				journal: "open",
 				unresolvedOperations: 1,
 				editReceipt: status,
-				...(mismatch ? {} : { editContent: "expected-bytes-observed" }),
+				...(observation ? { editContent: observation } : {}),
 			});
 		const state = await snapshot(reopened);
 		assert.equal(state.recoveryBlockReason, "host-writer-retained");
@@ -258,11 +293,10 @@ async function runCase(
 				? "The saved file edit report could not be matched to this run."
 				: "A saved file edit report matches this run’s App records. Core has not independently verified the edit.",
 		);
-		await expect(log).toContainText(
-			mismatch
-				? "New runs remain blocked. Current workspace contents have not been verified."
-				: "The file currently matches the expected after-edit contents.",
-		);
+		await expect(log).toContainText(copy);
+		await expect(log).not.toContainText(receipt.target);
+		await expect(log).not.toContainText(receipt.preimageSha256);
+		await expect(log).not.toContainText(receipt.resultSha256);
 		await expect(log).toContainText("New runs remain blocked.");
 		await reopened
 			.getByRole("button", { name: "Close Debug", exact: true })
@@ -275,12 +309,31 @@ async function runCase(
 		assert.deepEqual(await fs.readFile(journal), journalBefore);
 		assert.deepEqual(await fs.readFile(writer), writerBefore);
 		assert.equal((await fs.stat(writer)).ino, writerStat.ino);
-		assert.equal(await fs.readFile(target, "utf8"), "edited\n");
+		if (current === null)
+			await assert.rejects(fs.stat(target), { code: "ENOENT" });
+		else assert.equal(await fs.readFile(target, "utf8"), current);
 		assert.equal(provider.requests.length, offset + 1);
 		provider.verify();
+		await expect
+			.poll(() => startedChildren(env, owner).length)
+			.toBe(mismatch ? 1 : 2);
 		const observations = startedChildren(env, owner, true);
 		assert.equal(observations.length, mismatch ? 0 : 1);
 		assert.deepEqual(startedChildren(env, owner), [child, ...observations]);
+		assert.equal(
+			docker(
+				[
+					"ps",
+					"-aq",
+					"--filter",
+					`label=${ownerLabel}=${owner}`,
+					"--filter",
+					`label=${observerLabel}`,
+				],
+				env,
+			),
+			"",
+		);
 		checkGone(env, owner);
 	} finally {
 		try {
@@ -345,19 +398,19 @@ export async function verifyPackagedEditRestart(executablePath, scratch, root) {
 		});
 		const address = server.address();
 		assert.ok(address && typeof address !== "string");
-		for (const mismatch of [false, true]) {
+		for (const scenario of cases) {
 			await runCase(
 				executablePath,
-				path.join(scratch, mismatch ? "edit-mismatch" : "edit-match"),
+				path.join(scratch, `edit-${scenario.id}`),
 				address.port,
 				env,
 				provider,
 				images[1].id,
-				mismatch,
+				scenario,
 			);
 		}
 		console.log(
-			"Packaged Orbit App: actual interrupted edits, scoped read-only restart observation, mismatch and no replay verified.",
+			"Packaged Orbit App: actual interrupted edits, all content observations, mismatched receipt and no replay verified.",
 		);
 	} finally {
 		try {

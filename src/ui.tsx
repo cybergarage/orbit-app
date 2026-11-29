@@ -33,6 +33,16 @@ function readinessReceiptStatus(state: Snapshot) {
 		: undefined;
 }
 
+const editContentCopy = {
+	"original-bytes-observed":
+		"The file currently matches the before-edit contents.",
+	"expected-bytes-observed":
+		"The file currently matches the expected after-edit contents.",
+	"different-bytes-observed":
+		"The file currently differs from both the before-edit and expected after-edit contents.",
+	unverified: "The current file contents could not be checked.",
+} as const;
+
 const readinessEvidenceCopy = {
 	"approval-matched":
 		"The saved readiness probe report matches the original approval.",
@@ -76,6 +86,10 @@ function RestartEvidenceLog({ state }: Readonly<{ state: Snapshot }>) {
 		diagnostic && "editReceipt" in diagnostic
 			? diagnostic.editReceipt
 			: undefined;
+	const content =
+		edit === "app-record-matched" && diagnostic && "editContent" in diagnostic
+			? diagnostic.editContent
+			: undefined;
 	if (!receipt && !edit) return null;
 	return (
 		<div className="restart-evidence-log">
@@ -87,10 +101,20 @@ function RestartEvidenceLog({ state }: Readonly<{ state: Snapshot }>) {
 						: "The saved file edit report could not be matched to this run."}
 				</p>
 			)}
-			<p>
-				New runs remain blocked. Current workspace contents have not been
-				verified.
-			</p>
+			{content ? (
+				<>
+					<p>{editContentCopy[content]}</p>
+					<p>
+						This check does not prove who changed the file or whether it is safe
+						to recover. New runs remain blocked.
+					</p>
+				</>
+			) : (
+				<p>
+					New runs remain blocked. Current workspace contents have not been
+					verified.
+				</p>
+			)}
 		</div>
 	);
 }

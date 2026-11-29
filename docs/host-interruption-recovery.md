@@ -166,7 +166,7 @@ allow a fresh run despite a retained session, it needs a separate design for
 durable recovery slots and proven workspace/storage isolation. Neither
 capability is part of this proposal.
 
-### Next milestone: evidence for one existing-file edit
+### Evidence for one existing-file edit
 
 Start with a single approved `edit` that replaces one existing regular file
 with different bytes. Exclude absent-file creation, multi-file changes,
@@ -180,6 +180,9 @@ after rename and before the reply or the Core result is recorded. The
 preimage check is an optimistic check, not exclusive ownership against an
 editor or another process writing to the same workspace. The Core session
 writer and App's active slot do not provide that filesystem exclusion.
+
+The table separates possible filesystem facts from proof of an operation.
+The App only samples current bytes after matching a saved receipt.
 
 | Evidence after restart | Diagnostic conclusion |
 | --- | --- |
@@ -242,9 +245,15 @@ from changing the file between inspection and reconciliation.
 For one unresolved edit, Debug can now say whether the saved App writer report
 matches the retained operation ID, the private App approval attempt, and the
 saved session/workspace/executor scope. This is not independent Core validation
-of that approval or result, and does not re-read the current file. Reports that
-cannot be matched are labeled unverified. The renderer receives only a status,
-not targets, digests, or receipt contents. Recovery stays blocked.
+of that approval or result. Reports that cannot be matched are labeled
+unverified, and the App does not read the target in that case. After a match,
+the App revalidates the workspace and requests a digest comparison from the
+exact recorded writer image, using its fixed read-only observer. Missing
+images, older images without the observer, and read failures leave the
+current contents unverified; no other image is substituted. Debug shows
+the current observation separately from the saved report, without exposing
+targets or digests. The comparison describes the present path only, does
+not prove who made a change, and never clears recovery protection.
 
 ### Packaged file-edit restart proof
 
@@ -259,8 +268,8 @@ The fixture stops its own Electron process after a real Docker edit and App
 receipt persistence, but before child removal and the Core operation result.
 It tests both a matching App receipt and a deliberately mismatched fixture
 receipt. After restart, only the originating chat's Debug panel reports the
-evidence; the UI makes no claim about current bytes or independent Core edit
-verification. The test checks that recovery stays blocked, the target and
-retained Core records do not change, and there is no new model request or
-Docker execution. This is a process-interruption test, not a power-loss or
-automatic-recovery test.
+evidence. A matching receipt allows one read-only observation; a mismatched
+receipt starts none. The test checks that recovery stays blocked, the target
+and retained Core records do not change, and there is no new model request
+or writer execution. This is a process-interruption test, not a power-loss
+or automatic-recovery test.

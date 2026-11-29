@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import type { EditContentObservation } from "./types";
 import {
 	admitDockerImage,
 	assertWorkspaceMountPath,
@@ -31,7 +32,6 @@ const observations = [
 	"expected-bytes-observed",
 	"different-bytes-observed",
 ] as const;
-type Observation = (typeof observations)[number] | "unverified";
 
 function observationFrame(workspace: string, evidence: EditEvidence) {
 	const target = mapPath(workspace, evidence.target);
@@ -126,7 +126,7 @@ export async function observeWorkspaceEdit(
 	signal: AbortSignal,
 	run = command,
 	start = startAttached,
-): Promise<Observation> {
+): Promise<EditContentObservation> {
 	if (
 		signal.aborted ||
 		!/^orbit-app-[a-f0-9-]{36}$/.test(owner) ||
@@ -152,7 +152,7 @@ export async function observeWorkspaceEdit(
 	}
 
 	const name = `${owner}-observe-${randomUUID()}`;
-	let result: Observation = "unverified";
+	let result: EditContentObservation = "unverified";
 	try {
 		const id = (
 			await run(

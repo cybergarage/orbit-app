@@ -1370,14 +1370,37 @@ test("Host edit receipt binds the captured child to the approved Core operation"
 			};
 			// Re-open evidence through a freshly deserialized registry payload.
 			const expected = { journal: "open", unresolvedOperations: 1 };
+			const observed: string[] = [];
+			let observation:
+				| "expected-bytes-observed"
+				| "different-bytes-observed"
+				| "unverified" = "expected-bytes-observed";
+			let validDirectory = true;
 			const inspect = (change: Partial<typeof active> = {}) =>
 				inspectHostRestart(
 					JSON.parse(JSON.stringify({ ...active, ...change })),
 					f,
+					{
+						validateWorkspace: async () =>
+							validDirectory ? f.workspace : f.core,
+						async observe(owner, workspace, image, evidence) {
+							assert.equal(owner, receipt.executorOwner);
+							assert.equal(workspace, f.workspace);
+							assert.equal(image, writerImage);
+							assert.deepEqual(evidence, {
+								target,
+								preimageSha256: receipt.preimageSha256,
+								resultSha256: receipt.resultSha256,
+							});
+							observed.push(observation);
+							return observation;
+						},
+					},
 				);
 			assert.deepEqual(await inspect(), {
 				...expected,
 				editReceipt: "app-record-matched",
+				editContent: "expected-bytes-observed",
 			});
 			const patches = [
 				{ target: path.join(f.workspace, "..", "outside.txt") },
@@ -1411,11 +1434,24 @@ test("Host edit receipt binds the captured child to the approved Core operation"
 				...expected,
 				editReceipt: "unverified",
 			});
+			assert.deepEqual(observed, ["expected-bytes-observed"]);
+			observation = "different-bytes-observed";
 			assert.deepEqual(await inspect(), {
 				...expected,
 				editReceipt: "app-record-matched",
+				editContent: "different-bytes-observed",
 			});
-			// The synthetic writer never changed this file. The report is not a readback.
+			validDirectory = false;
+			assert.deepEqual(await inspect(), {
+				...expected,
+				editReceipt: "app-record-matched",
+				editContent: "unverified",
+			});
+			assert.deepEqual(observed, [
+				"expected-bytes-observed",
+				"different-bytes-observed",
+			]);
+			// The injected observer status does not establish that the writer ran.
 			assert.equal(await fs.readFile(target, "utf8"), "before");
 		},
 		async (identity) => {

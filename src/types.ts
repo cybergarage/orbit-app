@@ -105,6 +105,11 @@ export interface HostEditReceipt extends Omit<HostReadinessReceipt, "outcome"> {
 	preimageSha256: string;
 	resultSha256: string;
 }
+export type EditContentObservation =
+	| "original-bytes-observed"
+	| "expected-bytes-observed"
+	| "different-bytes-observed"
+	| "unverified";
 export type HostRestartDiagnostic =
 	| { journal: "missing" | "unverified" }
 	| {
@@ -112,6 +117,7 @@ export type HostRestartDiagnostic =
 			unresolvedOperations: number;
 			readinessReceipt?: "approval-matched" | "result-recorded" | "unverified";
 			editReceipt?: "app-record-matched" | "unverified";
+			editContent?: EditContentObservation;
 	  };
 export interface Snapshot {
 	defaultModel?: { model: string; provider: string };

@@ -278,6 +278,10 @@ export class Supervisor {
 				this.hostRestartDiagnostic = await inspectHostRestart(
 					a,
 					this.store.location(a.projectId, a.sessionId),
+					{
+						validateWorkspace: () =>
+							this.store.executionWorkspace(a.projectId, a.sessionId),
+					},
 				);
 			await this.publish();
 			// Keep durable identity and block new work until recovery is verified.

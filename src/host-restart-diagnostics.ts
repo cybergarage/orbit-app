@@ -1,10 +1,14 @@
 import path from "node:path";
 import { hostOriginator, hostRepository } from "./host-core";
 import type {
+	EditContentObservation,
+	HostEditReceipt,
 	HostRecoveryIdentity,
 	HostRestartDiagnostic,
 	Snapshot,
 } from "./types";
+
+import { observeWorkspaceEdit } from "./workspace-edit-observer";
 
 const ownerName = /^orbit-app-[a-f0-9-]{36}$/;
 const imageId = /^sha256:[a-f0-9]{64}$/;
@@ -59,12 +63,12 @@ function scopedReadinessReceipt(
  * Match the private App receipt to the retained intent. Core does not yet
  * expose edit approval/result verification; do not claim independent proof.
  */
-function savedEditReceiptStatus(
+function matchedEditReceipt(
 	active: NonNullable<Snapshot["active"]>,
 	saved: HostRecoveryIdentity,
 	workspace: string,
 	unresolved: readonly string[],
-): "app-record-matched" | "unverified" {
+): HostEditReceipt | undefined {
 	const receipts = active.hostEditReceipts;
 	if (
 		active.workspaceMutations !== true ||
@@ -73,7 +77,7 @@ function savedEditReceiptStatus(
 		!Array.isArray(receipts) ||
 		!Array.isArray(active.hostApprovalAttempts)
 	)
-		return "unverified";
+		return undefined;
 
 	const [operationId] = unresolved;
 	const candidates = receipts.filter(
@@ -99,7 +103,7 @@ function savedEditReceiptStatus(
 		!hexId.test(receipt.resultSha256) ||
 		receipt.preimageSha256 === receipt.resultSha256
 	)
-		return "unverified";
+		return undefined;
 
 	const relative = path.relative(workspace, receipt.target);
 	if (
@@ -111,7 +115,7 @@ function savedEditReceiptStatus(
 		path.isAbsolute(relative) ||
 		/[\\\0]/.test(relative)
 	)
-		return "unverified";
+		return undefined;
 
 	const { approvalId, digest } = receipt.approval;
 	if (
@@ -120,7 +124,7 @@ function savedEditReceiptStatus(
 		typeof digest !== "string" ||
 		!hexId.test(digest)
 	)
-		return "unverified";
+		return undefined;
 	const attempts = active.hostApprovalAttempts.filter(
 		(attempt) =>
 			attempt?.operationId === operationId ||
@@ -131,14 +135,43 @@ function savedEditReceiptStatus(
 		attempt.operationId === operationId &&
 		attempt.approvalId === approvalId &&
 		attempt.digest === digest
-		? "app-record-matched"
-		: "unverified";
+		? receipt
+		: undefined;
+}
+
+type EditObservationOptions = {
+	validateWorkspace(): Promise<string>;
+	observe?: typeof observeWorkspaceEdit;
+};
+
+async function inspectCurrentEditContent(
+	receipt: HostEditReceipt,
+	options: EditObservationOptions,
+): Promise<EditContentObservation> {
+	try {
+		if ((await options.validateWorkspace()) !== receipt.workspace)
+			return "unverified";
+		return await (options.observe ?? observeWorkspaceEdit)(
+			receipt.executorOwner,
+			receipt.workspace,
+			receipt.image,
+			{
+				target: receipt.target,
+				preimageSha256: receipt.preimageSha256,
+				resultSha256: receipt.resultSha256,
+			},
+			AbortSignal.timeout(12_000),
+		);
+	} catch {
+		return "unverified";
+	}
 }
 
 /** Observation only. Does not acquire a writer, verify effects or grant recovery. */
 export async function inspectHostRestart(
 	active: NonNullable<Snapshot["active"]>,
 	location: { core: string; workspace: string },
+	editObservation?: EditObservationOptions,
 ): Promise<HostRestartDiagnostic> {
 	const unverified = { journal: "unverified" } as const;
 	const saved = active.hostRecovery;
@@ -184,18 +217,24 @@ export async function inspectHostRestart(
 		const receiptStatus = binding
 			? inspectRestartCommandResult(scope, binding)
 			: "unverified";
+		const edit = matchedEditReceipt(
+			active,
+			saved,
+			location.workspace,
+			report.unresolvedOperationIds,
+		);
+		const editContent =
+			edit && editObservation
+				? await inspectCurrentEditContent(edit, editObservation)
+				: undefined;
 		return {
+			...(editContent !== undefined ? { editContent } : {}),
 			...(active.hostReadinessReceipt !== undefined
 				? { readinessReceipt: receiptStatus }
 				: {}),
 			...(active.hostEditReceipts !== undefined
 				? {
-						editReceipt: savedEditReceiptStatus(
-							active,
-							saved,
-							location.workspace,
-							report.unresolvedOperationIds,
-						),
+						editReceipt: edit ? "app-record-matched" : "unverified",
 					}
 				: {}),
 			journal: report.journal,

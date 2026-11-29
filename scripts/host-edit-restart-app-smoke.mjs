@@ -64,7 +64,7 @@ async function stopAtSavedEdit(app, base, owner, childName, marker) {
 	);
 }
 
-function startedChildren(env, owner) {
+function startedChildren(env, owner, observeOnly = false) {
 	const events = docker(
 		[
 			"events",
@@ -78,6 +78,12 @@ function startedChildren(env, owner) {
 			"event=start",
 			"--filter",
 			`label=${ownerLabel}=${owner}`,
+			...(observeOnly
+				? [
+						"--filter",
+						"label=org.cybergarage.orbit-app.role=workspace-edit-observation",
+					]
+				: []),
 			"--format",
 			"{{.Actor.ID}}",
 		],
@@ -221,6 +227,7 @@ async function runCase(
 				journal: "open",
 				unresolvedOperations: 1,
 				editReceipt: status,
+				...(mismatch ? {} : { editContent: "expected-bytes-observed" }),
 			});
 		const state = await snapshot(reopened);
 		assert.equal(state.recoveryBlockReason, "host-writer-retained");
@@ -252,8 +259,11 @@ async function runCase(
 				: "A saved file edit report matches this run’s App records. Core has not independently verified the edit.",
 		);
 		await expect(log).toContainText(
-			"New runs remain blocked. Current workspace contents have not been verified.",
+			mismatch
+				? "New runs remain blocked. Current workspace contents have not been verified."
+				: "The file currently matches the expected after-edit contents.",
 		);
+		await expect(log).toContainText("New runs remain blocked.");
 		await reopened
 			.getByRole("button", { name: "Close Debug", exact: true })
 			.click();
@@ -268,7 +278,9 @@ async function runCase(
 		assert.equal(await fs.readFile(target, "utf8"), "edited\n");
 		assert.equal(provider.requests.length, offset + 1);
 		provider.verify();
-		assert.deepEqual(startedChildren(env, owner), [child]);
+		const observations = startedChildren(env, owner, true);
+		assert.equal(observations.length, mismatch ? 0 : 1);
+		assert.deepEqual(startedChildren(env, owner), [child, ...observations]);
 		checkGone(env, owner);
 	} finally {
 		try {
@@ -345,7 +357,7 @@ export async function verifyPackagedEditRestart(executablePath, scratch, root) {
 			);
 		}
 		console.log(
-			"Packaged Orbit App: actual interrupted file edits, scoped restart evidence, mismatch, and no replay verified.",
+			"Packaged Orbit App: actual interrupted edits, scoped read-only restart observation, mismatch and no replay verified.",
 		);
 	} finally {
 		try {

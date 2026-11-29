@@ -266,10 +266,12 @@ runner image aliases.
 
 The fixture stops its own Electron process after a real Docker edit and App
 receipt persistence, but before child removal and the Core operation result.
-It tests both a matching App receipt and a deliberately mismatched fixture
-receipt. After restart, only the originating chat's Debug panel reports the
-evidence. A matching receipt allows one read-only observation; a mismatched
-receipt starts none. The test checks that recovery stays blocked, the target
-and retained Core records do not change, and there is no new model request
-or writer execution. This is a process-interruption test, not a power-loss
-or automatic-recovery test.
+It tests matching App receipts with expected, restored, changed, or missing
+synthetic files, plus a deliberately mismatched fixture receipt. After restart,
+only the originating chat's Debug panel reports the evidence. A matching
+receipt allows one read-only observation; a mismatched receipt starts none.
+The test verifies that recovery stays blocked, the target remains in its
+pre-restart state (including when absent), and the retained Core records
+do not change. It also verifies there is no new model request or writer
+execution. This is a process-interruption test, not a power-loss or
+automatic-recovery test.

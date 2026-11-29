@@ -24,6 +24,7 @@ assert.ok(
 		"default-package",
 		"host-default-proof",
 		"host-file-changes",
+		"host-edit-restart",
 		"host-readiness",
 		"host-profile-transition",
 	].includes(mode),
@@ -231,6 +232,11 @@ try {
 				"./host-file-changes-app-smoke.mjs"
 			);
 			await verifyPackagedWorkspaceWrites(emitted, scratch, root);
+		} else if (mode === "host-edit-restart") {
+			const { verifyPackagedEditRestart } = await import(
+				"./host-edit-restart-app-smoke.mjs"
+			);
+			await verifyPackagedEditRestart(emitted, scratch, root);
 		} else if (mode === "host-profile-transition") {
 			const { verifyPackagedProfileTransition } = await import(
 				"./host-profile-transition-app-smoke.mjs"

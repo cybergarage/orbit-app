@@ -245,3 +245,22 @@ saved session/workspace/executor scope. This is not independent Core validation
 of that approval or result, and does not re-read the current file. Reports that
 cannot be matched are labeled unverified. The renderer receives only a status,
 not targets, digests, or receipt contents. Recovery stays blocked.
+
+### Packaged file-edit restart proof
+
+On native macOS arm64 with Docker running, build with
+`npm run build -- --fresh-host-default`. Set `ORBIT_APP_TEST_DISPLAY` to the
+exact active display label and run
+`npm run test:electron-sqlite -- host-edit-restart`. This opt-in proof uses
+a synthetic provider and disposable profiles and refuses to replace local
+runner image aliases.
+
+The fixture stops its own Electron process after a real Docker edit and App
+receipt persistence, but before child removal and the Core operation result.
+It tests both a matching App receipt and a deliberately mismatched fixture
+receipt. After restart, only the originating chat's Debug panel reports the
+evidence; the UI makes no claim about current bytes or independent Core edit
+verification. The test checks that recovery stays blocked, the target and
+retained Core records do not change, and there is no new model request or
+Docker execution. This is a process-interruption test, not a power-loss or
+automatic-recovery test.

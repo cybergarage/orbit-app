@@ -472,7 +472,7 @@ async function assertRetainedRecovery(page, chat, owner) {
 	await page.getByRole("button", { name: session.name, exact: true }).click();
 }
 
-async function confirmTestDisplay(app, phase) {
+export async function confirmTestDisplay(app, phase) {
 	const label = process.env.ORBIT_APP_TEST_DISPLAY;
 	if (!label) return;
 	const readPlacement = () =>
@@ -517,15 +517,15 @@ async function confirmTestDisplay(app, phase) {
 	console.log(`Packaged Orbit App: verified display ${label} (${phase}).`);
 }
 
-function registryPath(base) {
+export function registryPath(base) {
 	return path.join(`${base}-host-agent-native-v2`, "registry", "state.json");
 }
 
-async function readRegistry(base) {
+export async function readRegistry(base) {
 	return JSON.parse(await fs.readFile(registryPath(base), "utf8"));
 }
 
-function runEvidencePaths(cwd, active) {
+export function runEvidencePaths(cwd, active) {
 	const core = path.join(path.dirname(cwd), "core");
 	return {
 		journal: path.join(
@@ -544,7 +544,7 @@ function runEvidencePaths(cwd, active) {
 	};
 }
 
-function operationEvents(bytes, operationId) {
+export function operationEvents(bytes, operationId) {
 	return bytes
 		.toString("utf8")
 		.trimEnd()
@@ -722,7 +722,7 @@ async function exerciseRestartBeforeResult(
 	}
 }
 
-async function killFixtureApp(app) {
+export async function killFixtureApp(app) {
 	const process = app.process();
 	const exited = once(process, "exit", {
 		signal: AbortSignal.timeout(5_000),

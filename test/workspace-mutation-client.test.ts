@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import {
-	executeWorkspaceMutation,
 	type EditCapture,
+	executeWorkspaceMutation,
 	type MutationPorts,
 } from "../src/workspace-mutation-client";
 
@@ -27,11 +27,13 @@ function fixture(
 	const parent = `orbit-app-${randomUUID()}`;
 	const path = "/synthetic/approved";
 	const types: string[] = [];
+	const creations: string[][] = [];
 	let exists = false;
 	const ports: MutationPorts = {
 		docker: "synthetic-docker",
 		args: (name, root) => [
 			"run",
+			"--rm",
 			"--name",
 			name,
 			"--mount",
@@ -43,6 +45,7 @@ function fixture(
 			types.push(args[0]);
 			switch (args[0]) {
 				case "create":
+					creations.push(args);
 					assert.ok(args.includes(path));
 					assert.ok(
 						args.includes(
@@ -68,6 +71,7 @@ function fixture(
 	};
 	return {
 		types,
+		creations,
 		call: (signal = new AbortController().signal, capture?: EditCapture) =>
 			executeWorkspaceMutation(
 				parent,
@@ -96,6 +100,7 @@ test("starts exactly one acknowledged container and returns only its bounded rep
 		return value;
 	});
 	assert.deepEqual(await f.call(), value);
+	assert.ok(f.creations[0].includes("--rm"));
 	assert.deepEqual(f.types, ["create", "ps", "inspect", "rm", "ps"]);
 });
 
@@ -148,6 +153,7 @@ test("captures a verified edit before child removal and result delivery", async 
 			record: async (id) => {
 				assert.equal(id, "a".repeat(64));
 				assert.deepEqual(f.types, ["create", "inspect"]);
+				assert.ok(!f.creations[0].includes("--rm"));
 				f.types.push("persist");
 			},
 		}),

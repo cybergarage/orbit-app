@@ -10,6 +10,12 @@ import {
 	type HostReader,
 	type HostWriter,
 } from "../src/host-agent";
+import {
+	acquireHostSources,
+	HostCoreNames,
+	hostRepository,
+} from "../src/host-core";
+import { openHostAgentProfile } from "../src/host-profile";
 import { inspectHostRestart } from "../src/host-restart-diagnostics";
 import type {
 	HostApprovalAttempt,
@@ -19,20 +25,13 @@ import type {
 } from "../src/types";
 import { command, dockerPath } from "../src/worker";
 import {
-	HostCoreNames,
-	hostRepository,
-	acquireHostSources,
-} from "../src/host-core";
-import { openHostAgentProfile } from "../src/host-profile";
-import { encodeWorkspaceRequest } from "../src/workspace-request";
-
-import {
 	createDockerHostCommandProbe,
+	type HostCommandProbe,
 	readinessCommand,
 	readinessProfile,
 	stopWorkspaceReadiness,
-	type HostCommandProbe,
 } from "../src/workspace-readiness";
+import { encodeWorkspaceRequest } from "../src/workspace-request";
 
 async function fixture(t: import("node:test").TestContext) {
 	const base = await fs.realpath(
@@ -1262,6 +1261,7 @@ test("Docker Host writer executes only approved changes and reaps owned containe
 		]);
 		assert.equal(remaining.trim(), "");
 	};
+	const receipts: HostEditReceipt[] = [];
 	const first = mutationRun(
 		f,
 		inspected,
@@ -1279,6 +1279,17 @@ test("Docker Host writer executes only approved changes and reaps owned containe
 			],
 		],
 		(run, id, i) => run.approve(id, i !== 2),
+		async () => {},
+		async (receipt) => {
+			const actual = await command(dockerPath, [
+				"inspect",
+				"--format",
+				"{{.State.Status}} {{.State.ExitCode}} {{.HostConfig.AutoRemove}}",
+				receipt.containerId,
+			]);
+			assert.equal(actual.trim(), "exited 0 false");
+			receipts.push(receipt);
+		},
 	);
 	t.after(() => writer.stop(first.run.name));
 	await first.run.start();
@@ -1294,6 +1305,8 @@ test("Docker Host writer executes only approved changes and reaps owned containe
 	);
 	assert.deepEqual(await fs.readdir(f.workspace), ["note.txt"]);
 	assert.equal(containers, 3);
+	assert.equal(receipts.length, 1);
+	assert.equal(receipts[0].executorOwner, first.run.name);
 	await assertGone(first.run.name);
 
 	const second = mutationRun(

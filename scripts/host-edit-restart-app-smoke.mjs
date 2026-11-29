@@ -1,0 +1,352 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { _electron as electron, expect } from "@playwright/test";
+import {
+	checkGone,
+	docker,
+	fixtureAppEnv,
+	fixtureDockerEnv,
+	fixtureProvider,
+	releaseImages,
+	snapshot,
+	stageFixtureImages,
+} from "./host-file-changes-app-smoke.mjs";
+import {
+	confirmTestDisplay,
+	killFixtureApp,
+	operationEvents,
+	readRegistry,
+	registryPath,
+	runEvidencePaths,
+} from "./host-readiness-app-smoke.mjs";
+
+const model = { provider: "openai", model: "gpt-4o" };
+const ownerLabel = "org.cybergarage.orbit-app.workspace-parent";
+
+function call(page, name, input) {
+	return page.evaluate(
+		([name, input]) => window.orbit.call(name, input),
+		[name, input],
+	);
+}
+
+async function stopAtSavedEdit(app, base, owner, childName, marker) {
+	await app.evaluate(
+		(_, { registry, owner, childName, marker }) => {
+			const fs = process.getBuiltinModule("node:fs");
+			const children = process.getBuiltinModule("node:child_process");
+			const { spawn } = children;
+			children.spawn = function (file, args, ...options) {
+				if (
+					file === "/usr/local/bin/docker" &&
+					args?.length === 3 &&
+					args[0] === "rm" &&
+					args[1] === "-f" &&
+					args[2] === childName
+				) {
+					const { active } = JSON.parse(fs.readFileSync(registry, "utf8"));
+					const [receipt] = active?.hostEditReceipts ?? [];
+					if (receipt?.executorOwner === owner) {
+						fs.writeFileSync(marker, receipt.containerId, {
+							flag: "wx",
+							mode: 0o600,
+						});
+						process.kill(process.pid, "SIGSTOP");
+						throw Error("The synthetic crash fixture must not resume");
+					}
+				}
+				return spawn.call(this, file, args, ...options);
+			};
+		},
+		{ registry: registryPath(base), owner, childName, marker },
+	);
+}
+
+function startedChildren(env, owner) {
+	const events = docker(
+		[
+			"events",
+			"--since",
+			"10m",
+			"--until",
+			"0s",
+			"--filter",
+			"type=container",
+			"--filter",
+			"event=start",
+			"--filter",
+			`label=${ownerLabel}=${owner}`,
+			"--format",
+			"{{.Actor.ID}}",
+		],
+		env,
+	);
+	return events ? events.split("\n") : [];
+}
+
+async function runCase(
+	executablePath,
+	base,
+	port,
+	env,
+	provider,
+	writerImage,
+	mismatch,
+) {
+	await fs.mkdir(base, { mode: 0o700 });
+	const launch = () =>
+		electron.launch({
+			executablePath,
+			env: {
+				...fixtureAppEnv(env, base, port, true, true),
+				ORBIT_APP_TEST_DISPLAY: process.env.ORBIT_APP_TEST_DISPLAY,
+			},
+			timeout: 25_000,
+		});
+	let app = await launch();
+	let armed = false;
+	let childName;
+	let owner;
+	try {
+		const page = await app.firstWindow();
+		await confirmTestDisplay(app, "before edit interruption");
+		assert.equal((await snapshot(page)).executionBackend, "host-files");
+		const project = await call(page, "create-project", {
+			name: "Synthetic edit restart",
+		});
+		await call(page, "knowledge-control", {
+			projectId: project.id,
+			enabled: false,
+		});
+		const chat = await call(page, "create-session", { projectId: project.id });
+		const other = await call(page, "create-session", { projectId: project.id });
+		assert.notEqual(chat.name, other.name);
+		const profile = await fs.realpath(`${base}-host-agent-native-v2`);
+		const workspace = await fs.realpath(chat.workspace);
+		assert.ok(workspace.startsWith(profile + path.sep));
+		const target = path.join(workspace, "fixture.txt");
+		await fs.writeFile(target, "original\n", { flag: "wx" });
+		const select = (window, session) =>
+			window.getByRole("button", { name: session.name, exact: true }).click();
+		await select(page, chat);
+		const offset = provider.requests.length;
+		provider.plan(
+			["glob", "grep", "list", "read", "edit", "write"],
+			[
+				[
+					"edit",
+					{ path: "fixture.txt", oldText: "original", newText: "edited" },
+				],
+			],
+		);
+		const submit = (window) =>
+			call(window, "submit", {
+				projectId: project.id,
+				sessionId: chat.id,
+				requestId: randomUUID(),
+				prompt: "Edit the synthetic fixture.",
+				...model,
+			});
+		await submit(page);
+		await expect(page.locator(".approval pre")).toContainText('"name": "edit"');
+		owner = (await snapshot(page)).active.readerOwner;
+		assert.match(owner, /^orbit-app-[a-f0-9-]{36}$/);
+		childName = owner.replace("orbit-app-", "orbit-app-workspace-");
+		checkGone(env, owner);
+		assert.equal(await fs.readFile(target, "utf8"), "original\n");
+		const marker = path.join(base, "edit-crash-barrier");
+		await stopAtSavedEdit(app, base, owner, childName, marker);
+		armed = true;
+		await page.getByRole("button", { name: "Approve", exact: true }).click();
+		await expect
+			.poll(
+				async () => (await fs.stat(marker).catch(() => undefined))?.isFile(),
+				{ timeout: 15_000 },
+			)
+			.toBe(true);
+		await killFixtureApp(app);
+		app = undefined;
+		armed = false;
+
+		const registry = await readRegistry(base);
+		const { active } = registry;
+		assert.equal(active.hostEditReceipts.length, 1);
+		const [receipt] = active.hostEditReceipts;
+		const child = await fs.readFile(marker, "utf8");
+		assert.match(child, /^[a-f0-9]{64}$/);
+		assert.equal(receipt.containerId, child);
+		assert.equal(receipt.executorOwner, owner);
+		assert.equal(receipt.image, writerImage);
+		assert.equal(receipt.target, target);
+		assert.equal(
+			docker(
+				[
+					"inspect",
+					"--format",
+					`{{.Id}} {{.Image}} {{.State.Status}} {{.State.ExitCode}} {{index .Config.Labels "${ownerLabel}"}}`,
+					childName,
+				],
+				env,
+			),
+			`${child} ${writerImage} exited 0 ${owner}`,
+		);
+		assert.equal(await fs.readFile(target, "utf8"), "edited\n");
+		const { journal, writer } = runEvidencePaths(workspace, active);
+		const [journalBefore, writerBefore, writerStat] = await Promise.all([
+			fs.readFile(journal),
+			fs.readFile(writer),
+			fs.stat(writer),
+		]);
+		const events = operationEvents(journalBefore, receipt.approval.operationId);
+		assert.ok(events.some(({ kind }) => kind === "operation-intent"));
+		assert.ok(!events.some(({ kind }) => kind === "operation-result"));
+		await expect.poll(() => startedChildren(env, owner)).toEqual([child]);
+		provider.verify();
+		assert.equal(provider.requests.length, offset + 1);
+
+		if (mismatch) {
+			receipt.image = `sha256:${"0".repeat(64)}`;
+			assert.notEqual(receipt.image, writerImage);
+			await fs.writeFile(registryPath(base), JSON.stringify(registry));
+		}
+		app = await launch();
+		const reopened = await app.firstWindow();
+		await confirmTestDisplay(app, "after edit restart");
+		const status = mismatch ? "unverified" : "app-record-matched";
+		await expect
+			.poll(async () => (await snapshot(reopened)).hostRestartDiagnostic)
+			.toEqual({
+				journal: "open",
+				unresolvedOperations: 1,
+				editReceipt: status,
+			});
+		const state = await snapshot(reopened);
+		assert.equal(state.recoveryBlockReason, "host-writer-retained");
+		assert.equal(state.active.sessionId, chat.id);
+		assert.equal(state.active.hostEditReceipts, undefined);
+		await assert.rejects(
+			submit(reopened),
+			/already active|recovery is blocked/,
+		);
+		const debug = async (session) => {
+			await select(reopened, session);
+			await reopened
+				.getByRole("button", { name: "Debug", exact: true })
+				.click();
+			const panel = reopened.getByRole("region", { name: "Debug details" });
+			await expect(panel).toContainText(`Current chat · ${session.name}`);
+			return panel.locator(".restart-evidence-log");
+		};
+		const log = await debug(chat);
+		await expect(log).toContainText(
+			mismatch
+				? "The saved file edit report could not be matched to this run."
+				: "A saved file edit report matches this run’s App records. Core has not independently verified the edit.",
+		);
+		await expect(log).toContainText(
+			"New runs remain blocked. Current workspace contents have not been verified.",
+		);
+		await reopened
+			.getByRole("button", { name: "Close Debug", exact: true })
+			.click();
+		await expect(await debug(other)).toHaveCount(0);
+
+		assert.deepEqual((await readRegistry(base)).active.hostEditReceipts, [
+			receipt,
+		]);
+		assert.deepEqual(await fs.readFile(journal), journalBefore);
+		assert.deepEqual(await fs.readFile(writer), writerBefore);
+		assert.equal((await fs.stat(writer)).ino, writerStat.ino);
+		assert.equal(await fs.readFile(target, "utf8"), "edited\n");
+		assert.equal(provider.requests.length, offset + 1);
+		provider.verify();
+		assert.deepEqual(startedChildren(env, owner), [child]);
+		checkGone(env, owner);
+	} finally {
+		try {
+			if (app && armed) await killFixtureApp(app);
+			else await app?.close();
+		} finally {
+			if (childName) {
+				const id = docker(
+					[
+						"ps",
+						"-aq",
+						"--no-trunc",
+						"--filter",
+						`name=^/${childName}$`,
+						"--filter",
+						`label=${ownerLabel}=${owner}`,
+					],
+					env,
+				);
+				if (id) {
+					assert.match(id, /^[a-f0-9]{64}$/);
+					docker(["rm", "-f", id], env);
+				}
+			}
+		}
+	}
+}
+
+export async function verifyPackagedEditRestart(executablePath, scratch, root) {
+	assert.ok(
+		process.env.ORBIT_APP_TEST_DISPLAY,
+		"Set ORBIT_APP_TEST_DISPLAY to the designated display",
+	);
+	const env = await fixtureDockerEnv(scratch);
+	const provider = fixtureProvider();
+	const { server } = provider;
+	const images = [];
+	try {
+		stageFixtureImages(
+			env,
+			[
+				{
+					alias: "orbit-app-workspace-reader:local",
+					kind: "edit-restart-reader",
+					build: [
+						"-f",
+						path.join(root, "worker/reader/Dockerfile"),
+						path.join(root, "worker"),
+					],
+				},
+				{
+					alias: "orbit-app-workspace:local",
+					kind: "edit-restart-writer",
+					build: ["--network=none", path.join(root, "worker/workspace")],
+				},
+			],
+			images,
+		);
+		await new Promise((resolve, reject) => {
+			server.once("error", reject);
+			server.listen(0, "127.0.0.1", resolve);
+		});
+		const address = server.address();
+		assert.ok(address && typeof address !== "string");
+		for (const mismatch of [false, true]) {
+			await runCase(
+				executablePath,
+				path.join(scratch, mismatch ? "edit-mismatch" : "edit-match"),
+				address.port,
+				env,
+				provider,
+				images[1].id,
+				mismatch,
+			);
+		}
+		console.log(
+			"Packaged Orbit App: actual interrupted file edits, scoped restart evidence, mismatch, and no replay verified.",
+		);
+	} finally {
+		try {
+			if (server.listening)
+				await new Promise((resolve) => server.close(resolve));
+		} finally {
+			releaseImages(env, images);
+		}
+	}
+}

@@ -231,12 +231,18 @@ async function runCase(
 			/already active|recovery is blocked/,
 		);
 		const debug = async (session) => {
-			await select(reopened, session);
+			// App assigns a provisional title at submission; resolve the current
+			// title by stable session ID instead of assuming that "Chat 1" survives.
+			const current = (await snapshot(reopened)).projects
+				.find(({ id }) => id === project.id)
+				?.sessions.find(({ id }) => id === session.id);
+			assert.ok(current);
+			await select(reopened, current);
 			await reopened
 				.getByRole("button", { name: "Debug", exact: true })
 				.click();
 			const panel = reopened.getByRole("region", { name: "Debug details" });
-			await expect(panel).toContainText(`Current chat · ${session.name}`);
+			await expect(panel).toContainText(`Current chat · ${current.name}`);
 			return panel.locator(".restart-evidence-log");
 		};
 		const log = await debug(chat);

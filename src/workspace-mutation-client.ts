@@ -87,7 +87,7 @@ function acknowledged(value: unknown): ToolResult {
 	};
 }
 
-const startAttached = (
+export const startAttached = (
 	docker: string,
 	id: string,
 	message: string,

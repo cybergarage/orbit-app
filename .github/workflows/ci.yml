@@ -49,6 +49,10 @@ jobs:
         run: node --import tsx scripts/host-agent-docker-smoke.ts
       - name: Verify approved host-only file changes and standalone Docker cleanup
         run: ORBIT_APP_TEST_HOST_WRITER_DOCKER=1 node --import tsx --test --test-name-pattern="Docker Host writer" test/host-agent.test.ts
+      - name: Verify the fixed read-only edit digest transport in Docker
+        run: |
+          docker build --network=none -t orbit-app-workspace:edit-observer-test worker/workspace
+          ORBIT_APP_TEST_EDIT_OBSERVER_DOCKER=1 node --import tsx --test test/workspace-edit-observer.test.ts
       - name: Verify the experimental fixed workspace command contract
         run: node --import tsx scripts/workspace-command-docker-smoke.ts
       - name: Verify approved fixed Host Docker readiness probe

@@ -8,7 +8,7 @@ permissions:
 jobs:
   focused-ui:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,8 +25,12 @@ jobs:
       - name: Run provider switching scenario alone
         id: providers
         run: xvfb-run -a node node_modules/@playwright/test/cli.js test test/ui/providers.spec.ts --grep 'combined provider/model picker' --repeat-each=3
-      - name: Run session movement scenario alone
+      - name: Build the metadata helper image required by the desktop fixture
+        id: metadata
         if: success() || steps.providers.conclusion == 'failure'
+        run: npm run worker:build
+      - name: Run session movement scenario alone
+        if: "!cancelled() && steps.metadata.conclusion == 'success'"
         run: xvfb-run -a node node_modules/@playwright/test/cli.js test test/ui/desktop.spec.ts --grep 'project create/edit cancel, session rename/move' --repeat-each=3
       - uses: actions/upload-artifact@v4
         if: failure()

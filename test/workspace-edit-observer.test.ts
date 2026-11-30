@@ -156,6 +156,48 @@ test("edit observer uses a fixed read-only invocation, bounded output and scoped
 	assert.equal(calls.length, 0);
 });
 
+test("edit observer never substitutes for the recorded writer image", async (t) => {
+	const { root, target, evidence } = await fixture();
+	t.after(() => fs.rm(root, { recursive: true }));
+	await fs.writeFile(target, "new");
+
+	for (const returnedImage of [undefined, `sha256:${"c".repeat(64)}`]) {
+		const calls: string[][] = [];
+		let starts = 0;
+		const run: typeof command = async (_exe, args) => {
+			calls.push(args);
+			if (args[0] !== "image" || args[1] !== "inspect")
+				throw new Error("Only a read-only image lookup is expected");
+			if (!returnedImage) throw new Error("Recorded image not found");
+			return `${returnedImage} 1`;
+		};
+		const result = await observeWorkspaceEdit(
+			owner,
+			root,
+			image,
+			evidence,
+			new AbortController().signal,
+			run,
+			async () => {
+				starts += 1;
+				return "expected-bytes-observed";
+			},
+		);
+		assert.equal(result, "unverified");
+		assert.deepEqual(calls, [
+			[
+				"image",
+				"inspect",
+				"--format",
+				'{{.Id}} {{index .Config.Labels "org.cybergarage.orbit-app.workspace-edit-observer"}}',
+				image,
+			],
+		]);
+		assert.equal(starts, 0);
+		assert.equal(await fs.readFile(target, "utf8"), "new");
+	}
+});
+
 test("Docker edit observer leaves target and neighboring files unchanged", {
 	skip: process.env.ORBIT_APP_TEST_EDIT_OBSERVER_DOCKER !== "1",
 	timeout: 90_000,

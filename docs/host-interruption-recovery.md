@@ -285,3 +285,50 @@ edit receipt. Restart shows the retained-run warning, not an edit verdict.
 No observer, writer, or model is started on recovery, even when the expected
 bytes are already present. The workspace and retained Core records are
 unchanged by restart.
+
+### Decision gate for automatic edit reconciliation
+
+Do not reconcile an interrupted edit automatically in an ordinary host
+workspace. A Docker bind mount is shared with the host. An editor, build,
+Git process, or another host process can replace the file without taking a
+Core session lock or an App-owned lock. Comparing the file again within the
+same App lock cannot close the gap between the last read and committing
+reconciliation. The startup behavior above stays diagnostic and fail-closed.
+
+Two independent requirements would have to be met before adding a
+write-capable transition:
+
+1. **Evidence that the exact operation committed.** Retain an executor-owned
+   completion record outside the target workspace, bound to the approved Core
+   operation, writer identity, canonical target and expected digests. The
+   executor must record only facts observed after the file and directory sync
+   and a successful readback. This could reduce the App's reply-to-receipt
+   gap, not eliminate the rename-to-record gap. If that record is absent,
+   damaged, or disagrees with the approval, the operation remains unknown.
+   Docker exit status and matching target bytes do not replace the record.
+2. **Exclusive control while resolving.** The storage backend must prevent
+   competing and stale writers from changing the target from the final
+   observation until the reconciliation record is durable. A mutex all App
+   writers respect is insufficient if another program can write the path.
+   No current host, Docker bind-mount, or native executor route provides that
+   guarantee. An executor-controlled storage backend would need a separate
+   design and test; do not silently change the user's workspace location.
+
+If both requirements can be demonstrated for a future backend, Core should
+validate the original operation and grant while the host holds exclusive
+control. Append a separate, idempotent reconciliation record without changing
+the original tool result. Retrying after a crash must find the same record
+before releasing writer protection. A race, interrupted append, or identity
+mismatch must not start a replacement edit or report a successful result.
+
+For the supported shared workspace, keep the current blocked run and show the
+available observations. Any user-directed administrative resolution is a
+different product decision: it must not assert that the edit succeeded, and
+it must define how a live writer is excluded before any release. Automatic
+retry, rollback, and releasing protection are not part of this design.
+
+Before considering implementation, test on disposable files: missing or
+mismatched executor evidence; a competing host writer between observation and
+recording; unsafe recovery with a stale or live owner; and two recovery
+attempts interrupted before and after the append. The existing eight packaged
+cases exercise the current fail-closed behavior, not these future guarantees.

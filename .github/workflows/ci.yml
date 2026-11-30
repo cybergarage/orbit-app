@@ -24,10 +24,10 @@ jobs:
       - run: node node_modules/@playwright/test/cli.js install-deps chromium
       - name: Run provider switching scenario alone
         id: providers
-        run: xvfb-run -a node node_modules/@playwright/test/cli.js test test/ui/providers.spec.ts --grep '^combined provider/model picker' --repeat-each=3
+        run: xvfb-run -a node node_modules/@playwright/test/cli.js test test/ui/providers.spec.ts --grep 'combined provider/model picker' --repeat-each=3
       - name: Run session movement scenario alone
         if: success() || steps.providers.conclusion == 'failure'
-        run: xvfb-run -a node node_modules/@playwright/test/cli.js test test/ui/desktop.spec.ts --grep '^project create/edit cancel, session rename/move' --repeat-each=3
+        run: xvfb-run -a node node_modules/@playwright/test/cli.js test test/ui/desktop.spec.ts --grep 'project create/edit cancel, session rename/move' --repeat-each=3
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

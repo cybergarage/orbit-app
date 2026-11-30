@@ -53,7 +53,9 @@ test("metadata timeout holds the shared lane and shutdown until the surviving he
 	const f = await fixture("timeout", { waitRemove: true });
 	try {
 		const a = new ContainerCoreNames(f.root, f.options),
-			b = new ContainerCoreNames(f.root, f.options);
+			// The first helper intentionally hangs. Give the next, healthy helper
+			// the normal fixture budget for Node startup on a loaded runner.
+			b = new ContainerCoreNames(f.root, { ...f.options, timeoutMs: 2000 });
 		const first = assert.rejects(
 			a.call(f.core, { command: "create-project" }),
 			/timed out/,

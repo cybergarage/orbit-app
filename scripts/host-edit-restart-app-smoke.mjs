@@ -37,6 +37,7 @@ const cases = [
 	{
 		id: "expected",
 		current: "edited\n",
+		observeAgain: true,
 		observation: "expected-bytes-observed",
 		copy: "The file currently matches the expected after-edit contents.",
 	},
@@ -352,22 +353,20 @@ async function runCase(
 			submit(reopened),
 			/already active|recovery is blocked/,
 		);
-		const debug = async (session) => {
+		const debug = async (window, session) => {
 			// App assigns a provisional title at submission; resolve the current
 			// title by stable session ID instead of assuming that "Chat 1" survives.
-			const current = (await snapshot(reopened)).projects
+			const current = (await snapshot(window)).projects
 				.find(({ id }) => id === project.id)
 				?.sessions.find(({ id }) => id === session.id);
 			assert.ok(current);
-			await select(reopened, current);
-			await reopened
-				.getByRole("button", { name: "Debug", exact: true })
-				.click();
-			const panel = reopened.getByRole("region", { name: "Debug details" });
+			await select(window, current);
+			await window.getByRole("button", { name: "Debug", exact: true }).click();
+			const panel = window.getByRole("region", { name: "Debug details" });
 			await expect(panel).toContainText(`Current chat · ${current.name}`);
 			return panel.locator(".restart-evidence-log");
 		};
-		const log = await debug(chat);
+		const log = await debug(reopened, chat);
 		if (phase) {
 			// Without a receipt the UI shows no edit verdict at all. The
 			// retained-run warning and admission rejection still apply.
@@ -388,7 +387,7 @@ async function runCase(
 		await reopened
 			.getByRole("button", { name: "Close Debug", exact: true })
 			.click();
-		await expect(await debug(other)).toHaveCount(0);
+		await expect(await debug(reopened, other)).toHaveCount(0);
 
 		assert.deepEqual(
 			(await readRegistry(base)).active.hostEditReceipts,
@@ -426,6 +425,59 @@ async function runCase(
 			"",
 		);
 		checkGone(env, owner);
+
+		if (scenario.observeAgain) {
+			assert.ok(receipt);
+			await app.close();
+			app = undefined;
+
+			const external = "edited independently after the first restart\n";
+			await fs.writeFile(target, external);
+			app = await launch();
+			const second = await app.firstWindow();
+			await confirmTestDisplay(app, "after repeated edit observation");
+			await expect
+				.poll(async () => (await snapshot(second)).hostRestartDiagnostic)
+				.toEqual({
+					journal: "open",
+					unresolvedOperations: 1,
+					editReceipt: "app-record-matched",
+					editContent: "different-bytes-observed",
+				});
+			assert.equal(
+				(await snapshot(second)).recoveryBlockReason,
+				"host-writer-retained",
+			);
+			await assert.rejects(
+				submit(second),
+				/already active|recovery is blocked/,
+			);
+			const secondLog = await debug(second, chat);
+			await expect(secondLog).toContainText(
+				"The file currently differs from both the before-edit and expected after-edit contents.",
+			);
+			await expect(secondLog).not.toContainText(copy);
+			await expect(secondLog).toContainText("New runs remain blocked.");
+			assert.deepEqual((await readRegistry(base)).active.hostEditReceipts, [
+				receipt,
+			]);
+			assert.deepEqual(await fs.readFile(journal), journalBefore);
+			assert.deepEqual(await fs.readFile(writer), writerBefore);
+			assert.equal((await fs.stat(writer)).ino, writerStat.ino);
+			assert.equal(await fs.readFile(target, "utf8"), external);
+			assert.equal(provider.requests.length, offset + 1);
+			provider.verify();
+			await expect
+				.poll(() => startedChildren(env, owner, true).length)
+				.toBe(observations.length + 1);
+			const repeatedObservations = startedChildren(env, owner, true);
+			assert.deepEqual(repeatedObservations.slice(0, -1), observations);
+			assert.deepEqual(startedChildren(env, owner), [
+				...originalChildren,
+				...repeatedObservations,
+			]);
+			checkGone(env, owner);
+		}
 	} finally {
 		try {
 			if (app && armed) await killFixtureApp(app);

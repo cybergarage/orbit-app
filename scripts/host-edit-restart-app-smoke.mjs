@@ -24,6 +24,7 @@ import {
 
 const model = { provider: "openai", model: "gpt-4o" };
 const ownerLabel = "org.cybergarage.orbit-app.workspace-parent";
+const writerAlias = "orbit-app-workspace:local";
 const observerLabel =
 	"org.cybergarage.orbit-app.role=workspace-edit-observation";
 const cases = [
@@ -64,6 +65,13 @@ const cases = [
 		current: "edited\n",
 		mismatch: true,
 		copy: "New runs remain blocked. Current workspace contents have not been verified.",
+	},
+	{
+		id: "missing-recorded-image",
+		current: "edited\n",
+		missingImage: true,
+		observation: "unverified",
+		copy: "The current file contents could not be checked.",
 	},
 ];
 
@@ -159,7 +167,7 @@ async function stopBeforeReceipt(app, owner, childName, marker, phase) {
 	);
 }
 
-function startedChildren(env, owner, observeOnly = false) {
+function childEvents(env, owner, event, observeOnly = false) {
 	const events = docker(
 		[
 			"events",
@@ -170,7 +178,7 @@ function startedChildren(env, owner, observeOnly = false) {
 			"--filter",
 			"type=container",
 			"--filter",
-			"event=start",
+			`event=${event}`,
 			"--filter",
 			`label=${ownerLabel}=${owner}`,
 			...(observeOnly ? ["--filter", `label=${observerLabel}`] : []),
@@ -182,13 +190,17 @@ function startedChildren(env, owner, observeOnly = false) {
 	return events ? events.split("\n") : [];
 }
 
+function startedChildren(env, owner, observeOnly = false) {
+	return childEvents(env, owner, "start", observeOnly);
+}
+
 async function runCase(
 	executablePath,
 	base,
 	port,
 	env,
 	provider,
-	writerImage,
+	{ id: writerImage, replace: replaceWriterImage },
 	scenario,
 ) {
 	const { mismatch, current, observation, copy, phase } = scenario;
@@ -330,6 +342,14 @@ async function runCase(
 		if (current === null) await fs.unlink(target);
 		else if (current !== atCrash) await fs.writeFile(target, current);
 
+		if (scenario.missingImage) {
+			assert.equal(receipt.image, writerImage);
+			// Remove only the exited container just verified above. The
+			// persisted receipt still names the original image and container.
+			docker(["rm", child], env);
+			replaceWriterImage();
+		}
+
 		app = await launch();
 		const reopened = await app.firstWindow();
 		await confirmTestDisplay(app, "after edit restart");
@@ -401,11 +421,14 @@ async function runCase(
 		else assert.equal(await fs.readFile(target, "utf8"), current);
 		assert.equal(provider.requests.length, offset + 1);
 		provider.verify();
+		const observationCount = phase || mismatch || scenario.missingImage ? 0 : 1;
 		await expect
 			.poll(() => startedChildren(env, owner).length)
-			.toBe(originalChildren.length + (phase || mismatch ? 0 : 1));
+			.toBe(originalChildren.length + observationCount);
 		const observations = startedChildren(env, owner, true);
-		assert.equal(observations.length, phase || mismatch ? 0 : 1);
+		assert.equal(observations.length, observationCount);
+		if (scenario.missingImage)
+			assert.deepEqual(childEvents(env, owner, "create"), originalChildren);
 		assert.deepEqual(startedChildren(env, owner), [
 			...originalChildren,
 			...observations,
@@ -528,7 +551,7 @@ export async function verifyPackagedEditRestart(executablePath, scratch, root) {
 					],
 				},
 				{
-					alias: "orbit-app-workspace:local",
+					alias: writerAlias,
 					kind: "edit-restart-writer",
 					build: ["--network=none", path.join(root, "worker/workspace")],
 				},
@@ -541,6 +564,31 @@ export async function verifyPackagedEditRestart(executablePath, scratch, root) {
 		});
 		const address = server.address();
 		assert.ok(address && typeof address !== "string");
+		const [, writer] = images;
+		const replaceWriterImage = () => {
+			releaseImages(env, [writer]);
+			assert.throws(
+				() => docker(["image", "inspect", writer.id], env),
+				/No such image/i,
+			);
+			stageFixtureImages(
+				env,
+				[
+					{
+						alias: writerAlias,
+						kind: "edit-restart-substitute",
+						build: [
+							"--network=none",
+							"--label",
+							`org.cybergarage.orbit-app.test-fixture=${randomUUID()}`,
+							path.join(root, "worker/workspace"),
+						],
+					},
+				],
+				images,
+			);
+			assert.notEqual(images.at(-1).id, writer.id);
+		};
 		for (const scenario of cases) {
 			await runCase(
 				executablePath,
@@ -548,12 +596,12 @@ export async function verifyPackagedEditRestart(executablePath, scratch, root) {
 				address.port,
 				env,
 				provider,
-				images[1].id,
+				{ id: writer.id, replace: replaceWriterImage },
 				scenario,
 			);
 		}
 		console.log(
-			"Packaged Orbit App: actual interrupted edits, content observations, missing and mismatched receipts, and no replay verified.",
+			"Packaged Orbit App: actual interrupted edits, content observations, missing and mismatched receipts, missing recorded image with another image under the current alias, and no replay verified.",
 		);
 	} finally {
 		try {

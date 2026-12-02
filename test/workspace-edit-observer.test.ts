@@ -211,6 +211,24 @@ test("Docker edit observer leaves target and neighboring files unchanged", {
 		"{{.Id}}",
 		"orbit-app-workspace:edit-observer-test",
 	]);
+	// Both entry points are image-owned and must be readable by the default
+	// non-root user, independent of the host checkout's permissions.
+	assert.equal(
+		await command(dockerPath, [
+			"run",
+			"--rm",
+			"--network=none",
+			"--read-only",
+			"--entrypoint",
+			"/usr/local/bin/node",
+			artifact.trim(),
+			"-e",
+			'const fs=require("node:fs"); for(const file of process.argv.slice(1)){fs.accessSync(file,fs.constants.R_OK); console.log((fs.statSync(file).mode & 0o777).toString(8));}',
+			"/opt/workspace-mutation.mjs",
+			"/opt/workspace-edit-observer.mjs",
+		]),
+		"444\n444\n",
+	);
 	const signal = new AbortController().signal;
 	const inspect = () =>
 		observeWorkspaceEdit(owner, root, artifact.trim(), evidence, signal);

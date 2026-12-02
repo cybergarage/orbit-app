@@ -4,6 +4,8 @@ LABEL org.cybergarage.orbit-app.workspace-edit-observer="1"
 
 COPY workspace-mutation.mjs /opt/workspace-mutation.mjs
 COPY workspace-edit-observer.mjs /opt/workspace-edit-observer.mjs
+# Keep both image-owned scripts readable by USER node regardless of checkout modes.
+RUN chmod 0444 /opt/workspace-mutation.mjs /opt/workspace-edit-observer.mjs
 
 ENV HOME=/tmp/worker-home
 USER node
